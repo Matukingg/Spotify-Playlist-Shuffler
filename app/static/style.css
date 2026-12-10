@@ -1,7 +1,7 @@
 :root {
   --bg: #111315; --panel: #1a1d20; --panel2: #22262a; --line: #2e3338; --text: #e8eaed;
   --muted: #8b939b; --accent: #4fd1a5; --accent-ink: #062a1e; --warn: #f2b84b; --bad: #ff6b6b;
-  --radius: 10px;
+  --radius: 16px;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -119,7 +119,7 @@ table { border-collapse: collapse; width: 100%; }
 
 /* icons */
 .ic { display: inline-flex; width: 1.1em; height: 1.1em; align-items: center; justify-content: center; vertical-align: -.18em; line-height: 1; }
-.ic svg { width: 100%; height: 100%; }
+.ic svg { width: 100%; height: 100%; stroke-width: 2.25; }
 .ic.good { color: var(--accent); } .ic.bad { color: var(--bad); }
 .disc .ic { width: 64px; height: 64px; color: var(--accent); }
 
