@@ -209,7 +209,83 @@ def preview(pid: str, options: dict = Body(default={})):
         "stats": stats(seq, r["groups"]),
         "source_stats": stats([t for t in st["tracks"] if t.writable], r["groups"]),
         "mode_label": MODES[r["options"]["mode"]],
+        "present_albums": present_albums(st),
     }
+
+
+def present_albums(st: dict) -> dict:
+    out: dict[str, dict] = {}
+    for t in st["tracks"]:
+        if t.kind == "track":
+            d = out.setdefault(t.album_id, {"count": 0, "total": t.total_tracks})
+            d["count"] += 1
+    return out
+
+
+# ---------- adding tracks: candidates (phase 2 + album search) ----------
+
+def album_summary(a: dict) -> dict:
+    return {"id": a.get("id"), "name": a.get("name") or "",
+            "artist": ((a.get("artists") or [{}])[0]).get("name", ""),
+            "artists": [x.get("name", "") for x in a.get("artists") or []],
+            "release_date": a.get("release_date") or "", "precision": a.get("release_date_precision") or "day",
+            "total_tracks": a.get("total_tracks") or 0, "album_type": a.get("album_type") or "",
+            "image": _album_image(a.get("images"))}
+
+
+def _album_image(images) -> str:
+    imgs = sorted((i for i in images or [] if i.get("url")), key=lambda i: i.get("width") or 0)
+    return next((i["url"] for i in imgs if (i.get("width") or 0) >= 64), imgs[-1]["url"] if imgs else "")
+
+
+def candidate(st: dict, raw: dict, meta: dict) -> Track:
+    """A track that could be added to the playlist (from GET /albums/{id}/tracks)."""
+    uri = raw.get("uri")
+    if uri not in st["candidates"]:
+        st["candidates"][uri] = Track(
+            ADDED_BASE + len(st["candidates"]), uri, "track", name=raw.get("name") or "",
+            artists=[a.get("name", "") for a in raw.get("artists") or []],
+            album_id=meta["id"], album_name=meta["name"], album_artists=meta["artists"],
+            release_date=meta["release_date"], precision=meta["precision"],
+            total_tracks=meta["total_tracks"], album_type=meta["album_type"],
+            disc=raw.get("disc_number") or 1, number=raw.get("track_number") or 0,
+            duration_ms=raw.get("duration_ms") or 0, image=meta["image"])
+    return st["candidates"][uri]
+
+
+@app.get("/api/search")
+def search(q: str, offset: int = 0):
+    q = q.strip()
+    if not q:
+        return {"artists": [], "albums": [], "next_offset": None}
+    res = sp.search(q, "album,artist" if offset == 0 else "album", offset)
+    albums = res.get("albums") or {}
+    artists = (res.get("artists") or {}).get("items") or []
+    return {
+        "artists": [{"id": a["id"], "name": a.get("name"), "image": _album_image(a.get("images"))}
+                    for a in artists[:4] if a],
+        "albums": [album_summary(a) for a in albums.get("items") or [] if a],
+        "next_offset": offset + 10 if albums.get("next") and offset + 10 < 1000 else None,
+    }
+
+
+@app.get("/api/artists/{aid}/albums")
+def artist_albums(aid: str, groups: str = "album"):
+    allowed = {"album", "single", "compilation", "appears_on"}
+    groups = ",".join(g for g in groups.split(",") if g in allowed) or "album"
+    albums = [album_summary(a) for a in sp.artist_albums(aid, groups)]
+    return sorted(albums, key=lambda a: a["release_date"])
+
+
+@app.post("/api/playlists/{pid}/albums/{album_id}")
+def album_candidates(pid: str, album_id: str):
+    """Tracks of an album that aren't in the playlist yet, ready to be sent as `additions`."""
+    st = state(pid)
+    meta = album_summary(sp.album(album_id))
+    present = {t.uri for t in st["tracks"]}
+    tracks = [candidate(st, raw, meta) for raw in sp.album_tracks(album_id)
+              if raw.get("uri") and raw["uri"] not in present]
+    return {"album": meta, "uris": [t.uri for t in tracks], "count": len(tracks)}
 
 
 # ---------- phase 2: complete albums ----------
@@ -224,21 +300,11 @@ def missing(pid: str, options: dict = Body(default={})):
         if g.loose or not g.total_tracks or g.count >= g.total_tracks or g.id.startswith(("episode:", "single:")):
             continue
         ref = g.tracks[0]
-        miss = []
-        for raw in sp.album_tracks(g.id):
-            uri = raw.get("uri")
-            if not uri or uri in present:
-                continue
-            if uri not in st["candidates"]:
-                st["candidates"][uri] = Track(
-                    ADDED_BASE + len(st["candidates"]), uri, "track", name=raw.get("name") or "",
-                    artists=[a.get("name", "") for a in raw.get("artists") or []],
-                    album_id=g.id, album_name=ref.album_name, album_artists=ref.album_artists,
-                    release_date=ref.release_date, precision=ref.precision,
-                    total_tracks=ref.total_tracks, album_type=ref.album_type,
-                    disc=raw.get("disc_number") or 1, number=raw.get("track_number") or 0,
-                    duration_ms=raw.get("duration_ms") or 0, image=ref.image)
-            miss.append(_t(st["candidates"][uri]))
+        meta = {"id": g.id, "name": ref.album_name, "artists": ref.album_artists,
+                "release_date": ref.release_date, "precision": ref.precision,
+                "total_tracks": ref.total_tracks, "album_type": ref.album_type, "image": ref.image}
+        miss = [_t(candidate(st, raw, meta)) for raw in sp.album_tracks(g.id)
+                if raw.get("uri") and raw["uri"] not in present]
         if miss:
             out.append({"album": g.summary(), "tracks": miss})
     return out

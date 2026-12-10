@@ -244,3 +244,11 @@ def test_stats(tracks):
     r = build_order(tracks, {"mode": "date"})
     s = stats(sequence(r), r["groups"])
     assert s["albums"] == 4 and s["year_min"] == 1995 and s["year_max"] == 2023
+
+
+def test_remove_whole_albums(tracks):
+    r = build_order(tracks, {"mode": "date", "remove_albums": ["A", "K"]})
+    assert "A" not in r["album_order"]
+    removed = [e["track"].name for e in r["excluded"] if e["reason"] == "album removed"]
+    assert sorted(removed) == ["A1", "A2", "A3", "A4", "A5", "Kappa Song", "Kappa Song"]
+    assert len(sequence(r)) + len(r["excluded"]) == len(tracks)

@@ -76,6 +76,23 @@ class Spotify:
     def album_tracks(self, album_id: str) -> list[dict]:
         return self.paginate(f"/albums/{album_id}/tracks", {"limit": 50})
 
+    def album(self, album_id: str) -> dict:
+        return self.request("GET", f"/albums/{album_id}")
+
+    def search(self, q: str, types: str = "album,artist", offset: int = 0) -> dict:
+        # 2026: search limit is 1-10 per type, and offset + limit <= 1000
+        return self.request("GET", "/search", params={"q": q, "type": types, "limit": 10,
+                                                     "offset": min(offset, 990)})
+
+    def artist_albums(self, artist_id: str, groups: str = "album", max_items: int = 300) -> list[dict]:
+        out, page = [], self.request("GET", f"/artists/{artist_id}/albums",
+                                     params={"include_groups": groups, "limit": 10})
+        while True:
+            out.extend(a for a in page.get("items") or [] if a)
+            if not page.get("next") or len(out) >= max_items:
+                return out
+            page = self.request("GET", page["next"])
+
     def create_playlist(self, name: str, public: bool, description: str = "") -> dict:
         return self.request("POST", "/me/playlists",
                             json={"name": name, "public": public, "description": description})

@@ -49,7 +49,23 @@ class FakeSpotify:
     def playlist_items(self, pid):
         return copy.deepcopy(self.lists[pid])
 
+    NEW = {"id": "W", "name": "Wish", "artists": [{"name": "Floyd"}], "release_date": "1975-09-12",
+           "release_date_precision": "day", "total_tracks": 3, "album_type": "album", "images": []}
+
+    def search(self, q, types, offset=0):
+        return {"artists": {"items": [{"id": "FL", "name": "Floyd", "images": []}]},
+                "albums": {"items": [self.NEW], "next": None}}
+
+    def artist_albums(self, aid, groups="album"):
+        return [self.NEW]
+
+    def album(self, album_id):
+        return self.NEW
+
     def album_tracks(self, album_id):
+        if album_id == "W":
+            return [{"uri": f"spotify:track:w{i}", "name": f"W{i}", "artists": [{"name": "Floyd"}],
+                     "disc_number": 1, "track_number": i, "duration_ms": 300000} for i in (3, 1, 2)]
         if album_id != "A":
             return []
         return [{"uri": f"spotify:track:a{i}", "name": f"A{i}", "artists": [{"name": "The Zebras"}],
@@ -68,6 +84,11 @@ class FakeSpotify:
         items = []
         for u in uris:
             it = self.items_by_uri.get(u)
+            if it is None and u.startswith("spotify:track:w"):
+                n = int(u[-1])
+                it = self.items_by_uri[u] = {"added_at": "", "item": {
+                    "type": "track", "uri": u, "name": f"W{n}", "artists": [{"name": "Floyd"}],
+                    "album": self.NEW, "disc_number": 1, "track_number": n, "duration_ms": 300000}}
             if it is None:   # e.g. a track added from album_tracks
                 n = int(u.rsplit("a", 1)[-1])
                 base = copy.deepcopy(self.items_by_uri["spotify:track:a1"])
@@ -174,3 +195,26 @@ def test_localhost_redirects_to_loopback(client):
     c = TestClient(server.app, base_url="http://localhost:8888")
     r = c.get("/", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"].startswith("http://127.0.0.1:8888")
+
+
+def test_search_and_add_whole_album(client):
+    client.post("/api/playlists/P1/load")
+    res = client.get("/api/search", params={"q": "floyd"}).json()
+    assert res["artists"][0]["name"] == "Floyd" and res["albums"][0]["id"] == "W"
+    assert client.get("/api/artists/FL/albums").json()[0]["name"] == "Wish"
+    add = client.post("/api/playlists/P1/albums/W").json()
+    assert add["count"] == 3
+    opts = {"mode": "date", "additions": add["uris"]}
+    p = client.post("/api/playlists/P1/preview", json=opts).json()
+    w = next(b for b in p["blocks"] if b["group"] == "W")
+    assert [t["name"] for t in w["tracks"]] == ["W1", "W2", "W3"]
+    r = client.post("/api/playlists/P1/apply", json={"options": opts, "target": "new"}).json()
+    assert r["ok"], r
+
+
+def test_remove_existing_album(client):
+    client.post("/api/playlists/P1/load")
+    p = client.post("/api/playlists/P1/preview", json={"remove_albums": ["A"]}).json()
+    assert p["present_albums"]["A"]["count"] == 5          # still reported as present
+    assert all(b["group"] != "A" for b in p["blocks"])
+    assert sum(e["reason"] == "album removed" for e in p["excluded"]) == 5

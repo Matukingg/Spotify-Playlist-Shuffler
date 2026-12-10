@@ -1,0 +1,1 @@
+window.ICONS = window.ICONS || {};

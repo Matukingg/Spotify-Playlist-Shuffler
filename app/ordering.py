@@ -24,6 +24,7 @@ DEFAULTS = {
     "mode": "random", "seed": 1, "avoid_same_artist": False, "direction": "asc",
     "loose_mode": "end", "loose_order": "original", "interleave_k": 1,
     "min_tracks": 3, "min_pct": 50, "overrides": {}, "dedupe": False, "remove_positions": [],
+    "remove_albums": [],
 }
 
 
@@ -154,9 +155,12 @@ def build_order(tracks: list[Track], opts: dict | None = None) -> dict:
     o = normalize_options(opts)
     duplicates = find_duplicates(tracks)
     remove = set(o["remove_positions"]) if o["dedupe"] else set()
+    drop_albums = set(o["remove_albums"])
     excluded = [{"track": t, "reason": t.kind} for t in tracks if not t.writable]
-    excluded += [{"track": t, "reason": "duplicate"} for t in tracks if t.pos in remove]
-    kept = [t for t in tracks if t.writable and t.pos not in remove]
+    excluded += [{"track": t, "reason": "duplicate"} for t in tracks if t.writable and t.pos in remove]
+    excluded += [{"track": t, "reason": "album removed"} for t in tracks
+                 if t.writable and t.pos not in remove and t.album_id in drop_albums]
+    kept = [t for t in tracks if t.writable and t.pos not in remove and t.album_id not in drop_albums]
 
     groups = build_groups(kept)
     classify(groups, o["min_tracks"], o["min_pct"], o["overrides"])

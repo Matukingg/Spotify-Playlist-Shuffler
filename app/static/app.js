@@ -37,16 +37,33 @@ const S = {
   target: "new", confirmLocal: false, confirmExclude: false, report: null, backups: [],
   missing: null, additions: new Set(), removePositions: new Set(), dupInit: false,
   expanded: new Set(), error: null,
+  // album finder
+  find: { q: "", results: null, artist: null, groups: ["album"], loading: false },
+  addedAlbums: new Map(),   // album id -> { album, uris }
+  pendingAlbums: new Set(), // album ids being fetched
 };
 
 function freshOptions() {
   return {
     mode: "random", seed: randSeed(), avoid_same_artist: true, direction: "asc",
     loose_mode: "end", loose_order: "original", interleave_k: 1,
-    min_tracks: 3, min_pct: 50, overrides: {}, dedupe: false,
+    min_tracks: 3, min_pct: 50, overrides: {}, dedupe: false, remove_albums: [],
   };
 }
 function randSeed() { return Math.floor(Math.random() * 99999) + 1; }
+
+// ---------- icons ----------
+// Every icon goes through ic(name). ICONS maps names to inline SVG markup (see icons.js);
+// until a set is chosen, these text fallbacks are used.
+const ICON_FALLBACK = {
+  disc: "◉", shuffle: "⇄", refresh: "↻", download: "↓", external: "↗", ok: "✓", fail: "✕",
+  warn: "!", "chevron-right": "›", "chevron-down": "⌄", edit: "✎", back: "←", music: "♪",
+  search: "⌕", plus: "+", check: "✓", minus: "−", x: "✕", user: "●", party: "✓",
+};
+function ic(name, cls = "") {
+  const svg = (window.ICONS || {})[name];
+  return `<span class="ic ${cls}" aria-hidden="true">${svg || ICON_FALLBACK[name] || ""}</span>`;
+}
 
 // ---------- helpers ----------
 const $ = (s) => document.querySelector(s);
@@ -116,6 +133,7 @@ async function openPlaylist(pid, keepOptions = false) {
     pid, playlist: null, preview: null, report: null, missing: null, additions: new Set(),
     removePositions: new Set(), dupInit: false, expanded: new Set(), target: "new",
     confirmLocal: false, confirmExclude: false, error: null, opts: freshOptions(), tab: "preview",
+    addedAlbums: new Map(), pendingAlbums: new Set(),
   }, keep);
   location.hash = pid;
   S.busy = true; render();
@@ -198,6 +216,7 @@ async function restore(file) {
 async function afterWrite() {
   S.backups = await api(`/api/playlists/${S.pid}/backups`);
   S.dupInit = false; S.removePositions = new Set(); S.additions = new Set(); S.missing = null;
+  S.addedAlbums = new Map(); S.opts.remove_albums = [];
   await refreshPreview();
 }
 
@@ -231,10 +250,15 @@ function exportResult(kind) {
 function render() {
   const root = $("#app");
   if (!S.me) return;
+  const a = document.activeElement, focusId = a && a.id, sel = focusId && a.selectionStart;
   if (!S.me.configured) root.innerHTML = viewSetup();
   else if (!S.me.authenticated) root.innerHTML = viewLogin();
   else if (S.pid) root.innerHTML = viewPlaylist();
   else root.innerHTML = viewList();
+  if (focusId && $("#" + focusId)) {
+    const el = $("#" + focusId); el.focus();
+    if (sel != null && el.setSelectionRange) el.setSelectionRange(sel, sel);
+  }
 }
 function renderStatus() {
   const el = $("#status");
@@ -243,7 +267,7 @@ function renderStatus() {
 
 function topbar(extra = "") {
   return `<header class="topbar">
-    <div class="brand" data-act="home">💿 Album Shuffler</div>
+    <div class="brand" data-act="home">${ic("disc")} Album Shuffler</div>
     <div class="spacer"></div>${extra}
     ${S.me?.user ? `<span class="muted small">${esc(S.me.user.name)}</span>
       <button class="ghost small" data-act="logout">Log out</button>` : ""}
@@ -260,7 +284,7 @@ function viewSetup() {
 
 function viewLogin() {
   return `${topbar()}<main class="narrow center hero">
-    <div class="disc">💿</div>
+    <div class="disc">${ic("disc")}</div>
     <h1>Shuffle playlists by album</h1>
     <p class="muted">Reorder albums without breaking the track order inside each one.</p>
     <a class="btn primary big" href="/login">Connect with Spotify</a></main>`;
@@ -269,7 +293,7 @@ function viewLogin() {
 function viewList() {
   const q = S.search.toLowerCase();
   const items = S.playlists.filter((p) => p.name.toLowerCase().includes(q));
-  return `${topbar(`<button class="ghost small" data-act="reload-list">↻ Refresh</button>`)}
+  return `${topbar(`<button class="ghost small" data-act="reload-list">${ic("refresh")} Refresh</button>`)}
   <main>
     <div class="listhead"><h1>Your playlists</h1>
       <input id="search" class="search" placeholder="Search by name…" value="${esc(S.search)}" data-input="search"></div>
@@ -282,7 +306,7 @@ function cardPlaylist(p) {
   const disabled = !p.readable;
   const note = disabled ? "Not yours: Spotify doesn't share its tracks" : !p.editable ? "Not yours: you can only create a reordered copy" : "";
   return `<div class="pl ${disabled ? "disabled" : ""}" ${disabled ? "" : `data-act="open" data-id="${p.id}"`} title="${esc(note)}">
-    ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : `<div class="noimg">♪</div>`}
+    ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : `<div class="noimg">${ic("music")}</div>`}
     <div class="pl-name">${esc(p.name)}</div>
     <div class="muted small">${p.total ?? "?"} tracks · ${esc(p.owner)}</div>
     ${note ? `<div class="note small">${esc(note)}</div>` : ""}
@@ -292,27 +316,27 @@ function cardPlaylist(p) {
 function viewPlaylist() {
   const p = S.playlist;
   if (S.error) return `${topbar()}<main class="narrow card"><p class="bad">${esc(S.error)}</p>
-    <button data-act="home">← Back to playlists</button></main>`;
+    <button data-act="home">${ic("back")} Back to playlists</button></main>`;
   if (!p || !S.preview) return `${topbar()}<main class="center"><p class="muted"><span class="spin"></span> Reading playlist from Spotify…</p></main>`;
   return `${topbar()}
   <main class="pv">
     <section class="plhead">
-      <button class="ghost" data-act="home">←</button>
+      <button class="ghost" data-act="home" title="Back">${ic("back")}</button>
       ${p.image ? `<img src="${esc(p.image)}" alt="">` : ""}
       <div><h1>${esc(p.name)}</h1>
         <div class="muted small">${p.total} items · by ${esc(p.owner)} · ${p.public ? "public" : "private"}
-          ${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">open in Spotify ↗</a>` : ""}
+          ${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">open in Spotify ${ic("external")}</a>` : ""}
           ${!p.editable ? ` · <span class="note">not yours: copy only</span>` : ""}</div></div>
       <div class="spacer"></div>
       <span id="status" class="muted small"></span>
-      <button class="ghost small" data-act="reload" title="Read the playlist again from Spotify">↻ Re-analyze</button>
+      <button class="ghost small" data-act="reload" title="Read the playlist again from Spotify">${ic("refresh")} Re-analyze</button>
     </section>
     <div class="cols">
       <aside class="options">${viewOptions()}</aside>
       <section class="main">
-        <nav class="tabs">${[["preview", "Preview"], ["analysis", `Analysis${S.preview.warnings.length ? ` <span class="badge">${S.preview.warnings.length}</span>` : ""}`], ["stats", "Stats"]]
+        <nav class="tabs">${[["preview", "Preview"], ["analysis", `Analysis${S.preview.warnings.length ? ` <span class="badge">${S.preview.warnings.length}</span>` : ""}`], ["find", `${ic("search")} Add albums${S.addedAlbums.size || S.opts.remove_albums.length ? ` <span class="badge ok">${S.addedAlbums.size ? "+" + S.addedAlbums.size : ""}${S.addedAlbums.size && S.opts.remove_albums.length ? " " : ""}${S.opts.remove_albums.length ? "−" + S.opts.remove_albums.length : ""}</span>` : ""}`], ["stats", "Stats"]]
           .map(([k, l]) => `<button class="${S.tab === k ? "on" : ""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</nav>
-        ${S.tab === "preview" ? viewPreview() : S.tab === "analysis" ? viewAnalysis() : viewStats()}
+        ${S.tab === "preview" ? viewPreview() : S.tab === "analysis" ? viewAnalysis() : S.tab === "find" ? viewFind() : viewStats()}
       </section>
     </div>
   </main>
@@ -338,7 +362,7 @@ function viewOptions() {
   ${o.mode === "random" ? `
     <div class="row"><label class="small muted">Seed</label>
       <input type="number" min="1" value="${o.seed}" data-opt="seed" class="seed">
-      <button data-act="reshuffle">🔀 Reshuffle</button></div>
+      <button data-act="reshuffle">${ic("shuffle")} Reshuffle</button></div>
     <label class="check"><input type="checkbox" data-opt="avoid_same_artist" ${o.avoid_same_artist ? "checked" : ""}> Avoid the same artist twice in a row</label>` : ""}
   ${fix ? `<p class="hint">Albums stay where they first appear and loose tracks stay in place; only the order inside each album is fixed.</p>` : ""}
 
@@ -357,9 +381,12 @@ function viewOptions() {
   <label class="check"><input type="checkbox" data-opt="dedupe" ${o.dedupe ? "checked" : ""} ${nDup ? "" : "disabled"}>
     Remove duplicates ${nDup ? `<span class="muted">(${S.removePositions.size} selected · <a href="#" data-act="tab" data-id="analysis">review</a>)</span>` : `<span class="muted">(none found)</span>`}</label>
   <div class="row"><button class="small" data-act="missing">Find missing tracks of incomplete albums</button></div>
-  ${S.additions.size ? `<p class="hint ok">+ ${S.additions.size} track(s) will be added to complete albums.</p>` : ""}
-  <div class="row"><button class="small ghost" data-act="export" data-id="csv">⬇ CSV</button>
-    <button class="small ghost" data-act="export" data-id="json">⬇ JSON</button></div>
+  ${S.additions.size || S.opts.remove_albums.length ? `<p class="hint ok">${[
+    S.additions.size ? `+${S.additions.size} track(s) added` : "",
+    S.opts.remove_albums.length ? `−${S.opts.remove_albums.length} album(s) removed` : ""].filter(Boolean).join(" · ")}
+    · <a href="#" data-act="tab" data-id="find">manage</a></p>` : ""}
+  <div class="row"><button class="small ghost" data-act="export" data-id="csv">${ic("download")} CSV</button>
+    <button class="small ghost" data-act="export" data-id="json">${ic("download")} JSON</button></div>
 
   <h3>4 · Apply</h3>
   <label class="radio"><input type="radio" name="target" value="new" data-act="target" ${S.target === "new" ? "checked" : ""}>
@@ -368,7 +395,7 @@ function viewOptions() {
     ${S.target === "overwrite" ? "checked" : ""} ${S.playlist.editable ? "" : "disabled"}>
     Overwrite the original <span class="muted small">(backup first)</span></label>
   ${o.loose_mode === "move" && !fix ? `<p class="hint">Loose tracks go to a new playlist “${esc(S.playlist.name)} · loose”.</p>` : ""}
-  ${locals ? `<p class="hint warn">⚠ ${locals.positions.length} local file(s) can't be re-added by the API.
+  ${locals ? `<p class="hint warn">${ic("warn")} ${locals.positions.length} local file(s) can't be re-added by the API.
     ${S.target === "overwrite" ? "" : "They won't be in the new playlist."}</p>` : ""}
   ${locals && S.target === "overwrite" ? `<label class="check warn"><input type="checkbox" data-act="confirm-local" ${S.confirmLocal ? "checked" : ""}>
     I understand the local files will be lost from this playlist</label>` : ""}
@@ -400,10 +427,10 @@ function viewPreview() {
       n += b.tracks.length;
       return `<div class="block album">
         <div class="bhead" data-act="expand" data-id="${esc(g.id)}">
-          ${g.image ? `<img src="${esc(g.image)}" alt="" loading="lazy">` : `<div class="noimg sm">♪</div>`}
+          ${g.image ? `<img src="${esc(g.image)}" alt="" loading="lazy">` : `<div class="noimg sm">${ic("music")}</div>`}
           <div class="grow"><div class="bt">${esc(g.name)}</div>
             <div class="muted small">${esc(g.artist)} · ${year(g.release_date)} · ${g.count}/${g.total_tracks || "?"} tracks · ${dur(g.duration_ms)}</div></div>
-          <span class="muted small">#${start}–${n}</span><span class="chev">${open ? "▾" : "▸"}</span></div>
+          <span class="muted small">#${start}–${n}</span><span class="chev">${ic(open ? "chevron-down" : "chevron-right")}</span></div>
         ${open ? `<ol class="tracks" start="${start}">${b.tracks.map(trackRow).join("")}</ol>` : ""}</div>`;
     }
     const start = n + 1; n += b.tracks.length;
@@ -432,7 +459,7 @@ function viewAnalysis() {
   const hasOverrides = Object.keys(S.opts.overrides).length;
   return `
     <h3>Warnings</h3>
-    ${p.warnings.length ? `<ul class="warns">${p.warnings.map((w) => `<li class="w-${w.type}">${esc(w.message)}</li>`).join("")}</ul>` : `<p class="muted">No warnings 🎉</p>`}
+    ${p.warnings.length ? `<ul class="warns">${p.warnings.map((w) => `<li class="w-${w.type}">${esc(w.message)}</li>`).join("")}</ul>` : `<p class="muted">No warnings.</p>`}
 
     <h3>Detected groups (${albums.length}) ${hasOverrides ? `<button class="small ghost" data-act="reset-overrides">Reset manual changes</button>` : ""}</h3>
     <table class="groups"><thead><tr><th></th><th>Album</th><th>Artist</th><th>Date</th><th>Tracks</th><th>As</th></tr></thead><tbody>
@@ -442,7 +469,7 @@ function viewAnalysis() {
       <td>${esc(g.artist)}</td><td class="nowrap">${esc(g.release_date)}</td>
       <td class="nowrap">${g.count}/${g.total_tracks || "?"}</td>
       <td class="nowrap"><button class="small ${g.loose ? "ghost" : "on"}" data-act="toggle-group" data-id="${esc(g.id)}"
-        title="${esc(g.reason)} — click to switch">${g.loose ? "loose" : "album"}${g.overridden ? " ✎" : ""}</button></td></tr>`).join("")}
+        title="${esc(g.reason)} — click to switch">${g.loose ? "loose" : "album"}${g.overridden ? " " + ic("edit") : ""}</button></td></tr>`).join("")}
     </tbody></table>
 
     <h3>Duplicates (${p.duplicates.length} groups)</h3>
@@ -460,6 +487,121 @@ function viewAnalysis() {
           <div class="spacer"></div><button class="small ghost" data-act="add-all" data-id="${esc(m.album.id)}">toggle all</button></div>
         ${m.tracks.map((t) => `<label class="check"><input type="checkbox" data-act="add" data-id="${esc(t.uri)}" ${S.additions.has(t.uri) ? "checked" : ""}>
           ${t.disc}-${t.number} ${esc(t.name)} <span class="muted">${dur(t.duration_ms)}</span></label>`).join("")}</div>`).join("")}`;
+}
+
+// ---------- album finder ----------
+function viewFind() {
+  const f = S.find;
+  const head = `<form class="findbar" data-act="find-submit">
+      ${ic("search")}<input id="albumq" class="grow" placeholder="Search albums or artists, e.g. Pink Floyd" value="${esc(f.q)}" data-input="albumq" autocomplete="off">
+    </form>`;
+  let body;
+  if (f.artist) {
+    body = `<div class="row"><button class="small ghost" data-act="find-back">${ic("back")} Results</button>
+      <b>${esc(f.artist.name)}</b><div class="spacer"></div>
+      ${[["album", "Albums"], ["single", "Singles & EPs"], ["compilation", "Compilations"]].map(([g, l]) =>
+        `<label class="check inline"><input type="checkbox" data-act="find-group" value="${g}" ${f.groups.includes(g) ? "checked" : ""}> ${l}</label>`).join("")}</div>
+      ${f.loading ? spinnerLine("Loading discography…") : albumList(f.artist.albums)}`;
+  } else if (f.loading && !f.results) {
+    body = spinnerLine("Searching…");
+  } else if (f.results) {
+    const r = f.results;
+    body = `${r.artists.length ? `<div class="chips">${r.artists.map((a) => `<button class="chip" data-act="artist" data-id="${esc(a.id)}" data-name="${esc(a.name)}">
+        ${a.image ? `<img src="${esc(a.image)}" alt="">` : ic("user")} ${esc(a.name)} <span class="muted small">all albums ${ic("chevron-right")}</span></button>`).join("")}</div>` : ""}
+      ${albumList(r.albums)}
+      ${r.next_offset != null ? `<div class="row center"><button class="small" data-act="find-more" ${f.loading ? "disabled" : ""}>Load more</button></div>` : ""}`;
+  } else {
+    body = `<p class="hint">Find albums to add to “${esc(S.playlist.name)}”, or remove the ones already in it.
+      Every album is added or removed as a whole, in one click. Nothing is written to Spotify until you apply.</p>`;
+  }
+  const added = [...S.addedAlbums.values()];
+  return `${head}
+    ${added.length ? `<div class="addedbar">${added.map(({ album: a }) => `<span class="pill">${esc(a.name)}
+      <button class="x" data-act="album-toggle" data-id="${esc(a.id)}" title="Undo">${ic("x")}</button></span>`).join("")}</div>` : ""}
+    ${body}`;
+}
+
+function spinnerLine(t) { return `<p class="muted"><span class="spin"></span> ${t}</p>`; }
+
+function albumList(albums) {
+  if (!albums.length) return `<p class="muted">No albums found.</p>`;
+  return `<div class="alist">${albums.map(albumRow).join("")}</div>`;
+}
+
+function albumRow(a) {
+  const present = (S.preview.present_albums || {})[a.id];
+  const removed = S.opts.remove_albums.includes(a.id);
+  const added = S.addedAlbums.get(a.id);
+  const busy = S.pendingAlbums.has(a.id);
+  let status = "", actions;
+  if (busy) actions = `<span class="spin"></span>`;
+  else if (present && removed) {
+    status = `<span class="tag bad">will be removed</span>`;
+    actions = `<button class="small" data-act="album-remove" data-id="${esc(a.id)}">Undo</button>`;
+  } else if (present) {
+    const missing = (present.total || a.total_tracks) - present.count;
+    status = `<span class="tag">in playlist ${present.count}/${present.total || a.total_tracks}</span>${added ? ` <span class="tag ok">+${added.uris.length}</span>` : ""}`;
+    actions = `${missing > 0 ? `<button class="small ${added ? "on" : ""}" data-act="album-toggle" data-id="${esc(a.id)}">${added ? `${ic("check")} Completed` : `${ic("plus")} Complete`}</button>` : ""}
+      <button class="small danger" data-act="album-remove" data-id="${esc(a.id)}">${ic("minus")} Remove</button>`;
+  } else {
+    actions = `<button class="small ${added ? "on" : "primary"}" data-act="album-toggle" data-id="${esc(a.id)}">${added ? `${ic("check")} Added` : `${ic("plus")} Add`}</button>`;
+  }
+  return `<div class="arow ${added ? "is-added" : ""} ${removed ? "is-removed" : ""}">
+    ${a.image ? `<img src="${esc(a.image)}" alt="" loading="lazy">` : `<div class="noimg sm">${ic("music")}</div>`}
+    <div class="grow"><div class="bt">${esc(a.name)}</div>
+      <div class="muted small">${esc(a.artists.join(", "))} · ${year(a.release_date)} · ${a.total_tracks} tracks
+        ${a.album_type !== "album" ? ` · <span class="tag">${esc(a.album_type)}</span>` : ""} ${status}</div></div>
+    <div class="aact">${actions}</div></div>`;
+}
+
+let findTimer = null;
+function scheduleFind() { clearTimeout(findTimer); findTimer = setTimeout(() => runFind(0), 400); }
+async function runFind(offset) {
+  const f = S.find, q = f.q.trim();
+  f.artist = null;
+  if (!q) { f.results = null; return render(); }
+  f.loading = true; render();
+  try {
+    const r = await api(`/api/search?q=${encodeURIComponent(q)}&offset=${offset}`);
+    if (q !== f.q.trim()) return;   // a newer query is running
+    f.results = offset && f.results ? { ...r, artists: f.results.artists, albums: [...f.results.albums, ...r.albums] } : r;
+  } catch (e) { toast(e.message, true); }
+  f.loading = false; render();
+}
+async function openArtist(id, name) {
+  const f = S.find;
+  f.artist = { id, name, albums: [] }; f.loading = true; render();
+  try { f.artist.albums = await api(`/api/artists/${id}/albums?groups=${f.groups.join(",")}`); }
+  catch (e) { toast(e.message, true); }
+  f.loading = false; render();
+}
+function findAlbum(id) {
+  const lists = [S.find.artist?.albums || [], S.find.results?.albums || [], [...S.addedAlbums.values()].map((x) => x.album)];
+  for (const l of lists) { const a = l.find((x) => x.id === id); if (a) return a; }
+}
+async function toggleAlbum(id) {
+  const cur = S.addedAlbums.get(id);
+  if (cur) {
+    cur.uris.forEach((u) => S.additions.delete(u));
+    S.addedAlbums.delete(id);
+    return changed();
+  }
+  S.pendingAlbums.add(id); render();
+  try {
+    const r = await api(`/api/playlists/${S.pid}/albums/${id}`, {});
+    if (!r.count) toast(`“${r.album.name}” is already complete in this playlist.`);
+    else {
+      S.addedAlbums.set(id, { album: findAlbum(id) || r.album, uris: r.uris });
+      r.uris.forEach((u) => S.additions.add(u));
+    }
+  } catch (e) { toast(e.message, true); }
+  S.pendingAlbums.delete(id);
+  changed();
+}
+function toggleRemoveAlbum(id) {
+  const l = S.opts.remove_albums;
+  S.opts.remove_albums = l.includes(id) ? l.filter((x) => x !== id) : [...l, id];
+  changed();
 }
 
 function statsTable(s) {
@@ -484,11 +626,11 @@ function viewStats() {
 function viewReport() {
   const r = S.report;
   return `<div class="veil"><div class="card report">
-    <h2>${r.ok ? "✅" : "❌"} ${esc(r.title)}</h2>
+    <h2>${r.ok ? ic("ok", "good") : ic("fail", "bad")} ${esc(r.title)}</h2>
     ${r.targets.map((t) => `<div class="rtarget"><div class="row"><b>${esc(t.name)}</b>
         <span class="muted small">${t.count} tracks${t.created ? " · new playlist" : ""}</span><div class="spacer"></div>
-        ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">open in Spotify ↗</a>` : ""}</div>
-      <ul class="checks">${t.checks.map((c) => `<li>${c.ok ? "✅" : "❌"} ${esc(c.name)}
+        ${t.url ? `<a href="${esc(t.url)}" target="_blank" rel="noopener">open in Spotify ${ic("external")}</a>` : ""}</div>
+      <ul class="checks">${t.checks.map((c) => `<li>${c.ok ? ic("ok", "good") : ic("fail", "bad")} ${esc(c.name)}
         ${!c.ok && c.detail ? `<pre>${esc(c.detail)}</pre>` : ""}</li>`).join("")}</ul></div>`).join("")}
     ${r.backup ? `<p class="small muted">Backup saved: <code>backups/${esc(r.backup)}</code></p>` : ""}
     ${r.skipped_local ? `<p class="small warn">${r.skipped_local} local file(s) in the backup couldn't be restored (the API can't add them).</p>` : ""}
@@ -530,12 +672,21 @@ document.addEventListener("click", (e) => {
       changed(); break;
     }
     case "missing": findMissing(); break;
+    case "artist": openArtist(id, el.dataset.name); break;
+    case "find-back": S.find.artist = null; render(); break;
+    case "find-more": runFind(S.find.results.next_offset); break;
+    case "album-toggle": toggleAlbum(id); break;
+    case "album-remove": toggleRemoveAlbum(id); break;
     case "export": exportResult(id); break;
     case "apply": applyNow(); break;
     case "retry": retry(); break;
     case "restore": restore(id); break;
     case "close-report": S.report = null; render(); break;
   }
+});
+
+document.addEventListener("submit", (e) => {
+  if (e.target.dataset.act === "find-submit") { e.preventDefault(); clearTimeout(findTimer); runFind(0); }
 });
 
 document.addEventListener("change", (e) => {
@@ -553,11 +704,18 @@ document.addEventListener("change", (e) => {
     case "confirm-local": S.confirmLocal = el.checked; break;
     case "confirm-exclude": S.confirmExclude = el.checked; break;
     case "dup": { const p = Number(el.dataset.id); el.checked ? S.removePositions.add(p) : S.removePositions.delete(p); if (S.opts.dedupe) changed(); else render(); break; }
+    case "find-group": {
+      const g = S.find.groups.filter((x) => x !== el.value);
+      if (el.checked) g.push(el.value);
+      S.find.groups = g.length ? g : ["album"];
+      openArtist(S.find.artist.id, S.find.artist.name); break;
+    }
     case "add": el.checked ? S.additions.add(el.dataset.id) : S.additions.delete(el.dataset.id); changed(); break;
   }
 });
 
 document.addEventListener("input", (e) => {
+  if (e.target.dataset.input === "albumq") { S.find.q = e.target.value; scheduleFind(); return; }
   if (e.target.dataset.input === "search") {
     S.search = e.target.value;
     const q = S.search.toLowerCase();
