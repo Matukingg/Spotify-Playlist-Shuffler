@@ -38,7 +38,7 @@ const S = {
   missing: null, additions: new Set(), removePositions: new Set(), dupInit: false,
   expanded: new Set(), error: null,
   // album finder
-  find: { q: "", results: null, artist: null, groups: ["album"], loading: false },
+  find: { q: "", results: null, artist: null, groups: ["album"], loading: false, error: null },
   addedAlbums: new Map(),   // album id -> { album, uris }
   pendingAlbums: new Set(), // album ids being fetched
 };
@@ -506,6 +506,8 @@ function viewFind() {
       ${[["album", "Albums"], ["single", "Singles & EPs"], ["compilation", "Compilations"]].map(([g, l]) =>
         `<label class="check inline"><input type="checkbox" data-act="find-group" value="${g}" ${f.groups.includes(g) ? "checked" : ""}> ${l}</label>`).join("")}</div>
       ${f.loading ? spinnerLine("Loading discography…") : albumList(f.artist.albums)}`;
+  } else if (f.error) {
+    body = `<p class="hint warn">${ic("warn")} Search failed: ${esc(f.error)}</p>`;
   } else if (f.loading && !f.results) {
     body = spinnerLine("Searching…");
   } else if (f.results) {
@@ -564,12 +566,16 @@ async function runFind(offset) {
   const f = S.find, q = f.q.trim();
   f.artist = null;
   if (!q) { f.results = null; return render(); }
-  f.loading = true; render();
+  f.loading = true; f.error = null; render();
   try {
     const r = await api(`/api/search?q=${encodeURIComponent(q)}&offset=${offset}`);
     if (q !== f.q.trim()) return;   // a newer query is running
     f.results = offset && f.results ? { ...r, artists: f.results.artists, albums: [...f.results.albums, ...r.albums] } : r;
-  } catch (e) { toast(e.message, true); }
+  } catch (e) {
+    if (q !== f.q.trim()) return;
+    f.results = null;
+    f.error = e.status === 404 ? "The server is outdated (search route not found). Restart the app." : e.message;
+  }
   f.loading = false; render();
 }
 async function openArtist(id, name) {

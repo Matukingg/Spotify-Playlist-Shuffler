@@ -12,7 +12,9 @@ def main() -> None:
         print("⚠  SPOTIFY_CLIENT_ID is not set: copy .env.example to .env and fill it in (see README).")
     print(f"Album Shuffler running at {url}")
     threading.Timer(1.0, webbrowser.open, (url,)).start()
-    uvicorn.run("app.server:app", host=config.HOST, port=config.PORT, log_level="warning")
+    # reload=True: picks up code changes without restarting by hand (only watches app/)
+    uvicorn.run("app.server:app", host=config.HOST, port=config.PORT, log_level="warning",
+                reload=True, reload_dirs=[str(config.ROOT / "app")])
 
 
 if __name__ == "__main__":
