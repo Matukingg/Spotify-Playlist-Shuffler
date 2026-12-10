@@ -60,6 +60,10 @@ const ICON_FALLBACK = {
   warn: "!", "chevron-right": "›", "chevron-down": "⌄", edit: "✎", back: "←", music: "♪",
   search: "⌕", plus: "+", check: "✓", minus: "−", x: "✕", user: "●", party: "✓",
 };
+// App logo (app/static/logo.png); falls back to the disc icon if the file isn't there.
+function logo(cls = "") {
+  return `<img class="logo ${cls}" src="/static/logo.png" alt="" onerror="this.outerHTML=ic('disc','${cls}')">`;
+}
 function ic(name, cls = "") {
   const svg = (window.ICONS || {})[name];
   return `<span class="ic ${cls}" aria-hidden="true">${svg || ICON_FALLBACK[name] || ""}</span>`;
@@ -267,7 +271,7 @@ function renderStatus() {
 
 function topbar(extra = "") {
   return `<header class="topbar">
-    <div class="brand" data-act="home">${ic("disc")} Album Shuffler</div>
+    <div class="brand" data-act="home">${logo()} Album Shuffler</div>
     <div class="spacer"></div>${extra}
     ${S.me?.user ? `<span class="muted small">${esc(S.me.user.name)}</span>
       <button class="ghost small" data-act="logout">Log out</button>` : ""}
@@ -284,7 +288,7 @@ function viewSetup() {
 
 function viewLogin() {
   return `${topbar()}<main class="narrow center hero">
-    <div class="disc">${ic("disc")}</div>
+    <div class="disc">${logo("big")}</div>
     <h1>Shuffle playlists by album</h1>
     <p class="muted">Reorder albums without breaking the track order inside each one.</p>
     <a class="btn primary big" href="/login">Connect with Spotify</a></main>`;

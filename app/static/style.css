@@ -141,3 +141,8 @@ button.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 4
 .pill { display: inline-flex; align-items: center; gap: 4px; background: color-mix(in srgb, var(--accent) 15%, transparent); border: 1px solid var(--accent); border-radius: 20px; padding: 2px 4px 2px 10px; font-size: 12px; }
 .pill .x { background: none; border: 0; padding: 0 4px; color: var(--muted); }
 .check.inline { margin: 0 0 0 10px; font-size: 12px; }
+
+/* logo */
+.brand { display: inline-flex; align-items: center; gap: 8px; }
+.logo { width: 22px; height: 22px; object-fit: contain; }
+.logo.big { width: 84px; height: 84px; }

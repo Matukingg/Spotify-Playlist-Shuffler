@@ -17,3 +17,7 @@ run.sh
 
 # style picker (generated, local only)
 design/
+
+# recolored Spotify logo: local only, not redistributed
+app/static/logo.png
+app/static/favicon.png
