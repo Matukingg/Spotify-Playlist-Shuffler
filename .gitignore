@@ -1,0 +1,13 @@
+# secrets
+.env
+credentials.txt
+.cache/
+
+# local data
+backups/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
